@@ -291,6 +291,11 @@ def create_mcp_server(
             return method(*args, **kwargs)
         except Exception as error:
             return safe_error(error)
+        finally:
+            # Different Codex sessions run separate MCP servers on Windows.
+            # Do not let an idle stdio server pin all the shared SQLite files.
+            if sys.platform == "win32" and explicit_syncer is not None:
+                _release_reader_handles_win32()
 
     def _ensure_fresh(refresh: bool = False) -> None:
         """Keep core DBs fresh automatically or via explicit refresh without failing reads."""

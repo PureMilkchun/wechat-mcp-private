@@ -271,7 +271,67 @@ def safe_replace(
         if attempt + 1 < attempts:
             time.sleep(min(0.25, max(0.0, float(base_delay)) * (2 ** min(attempt, 4))))
 
+    if _publish_busy_message_cache(Path(src), Path(dst), last_exc):
+        return
     raise last_exc
+
+
+def _publish_busy_message_cache(src: Path, dst: Path, error: OSError) -> bool:
+    """Use SQLite's transaction on this installation's own busy message cache only."""
+    import re
+    import sqlite3
+    from contextlib import closing
+
+    if sys.platform != "win32" or getattr(error, "winerror", None) not in (5, 32):
+        return False
+    root = os.environ.get("LOCALAPPDATA")
+    if not root or not re.fullmatch(r"message_[0-9]+\.db", dst.name):
+        return False
+    directory = Path(root) / "wechat-mcp" / "native" / "decrypted" / "message"
+    if not directory.is_absolute() or dst.parent != directory or directory.resolve() != directory:
+        return False
+    if src == dst or not (src.parent == directory and src.name.startswith("tmp") or
+                           src.parent.parent == directory and src.parent.name.startswith(".wxmcp_sync_")):
+        return False
+    for path in (src, dst):
+        info = path.lstat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+                path.resolve() != path or info.st_size < 4096 or info.st_size % 4096):
+            return False
+        with path.open("rb") as f:
+            if f.read(16) != b"SQLite format 3\x00":
+                return False
+        for ext in ("-shm", "-wal", "-journal"):
+            side = Path(str(path) + ext)
+            if side.is_symlink() or (side.exists() and (not side.is_file() or
+                    side.stat().st_nlink != 1 or (path == src and side.stat().st_size))):
+                return False
+
+    # The caller owns the existing per-database interprocess lock. The staged
+    # snapshot is closed and immutable. Never unlink a live WAL or a reader.
+    stamp = src.stat().st_mtime_ns
+    with closing(sqlite3.connect(src.as_uri() + "?mode=ro&immutable=1", uri=True)) as incoming:
+        if incoming.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+            raise OSError("Invalid staged cache")
+        with closing(sqlite3.connect(dst.as_uri() + "?mode=rw", uri=True, timeout=1.5)) as cache:
+            if incoming.execute("PRAGMA page_size").fetchone() != cache.execute("PRAGMA page_size").fetchone():
+                return False
+            if cache.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise OSError("Snapshot reader busy before update")
+            deadline = time.monotonic() + 5
+
+            def limit(status: int, remaining: int, total: int) -> None:
+                if status != sqlite3.SQLITE_DONE and time.monotonic() > deadline:
+                    raise TimeoutError("Snapshot transaction still busy")
+
+            incoming.backup(cache, pages=1024, progress=limit, sleep=0.05)
+            if cache.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+                raise OSError("Snapshot reader busy after update")
+            if cache.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+                raise OSError("Cache verification failed")
+    os.utime(dst, ns=(dst.stat().st_atime_ns, stamp))
+    src.unlink()
+    return True
 
 
 class DefaultPrivateFS:

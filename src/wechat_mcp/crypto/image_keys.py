@@ -80,6 +80,40 @@ def _append_uin_with_signed_twin(raw_u: Any, out: List[str], seen: set[str]) -> 
         out.append(alt)
 
 
+def _discover_windows_config_kvcomm_dirs() -> List[Path]:
+    """Find Windows WeChat 4.x kvcomm caches outside the account data dir."""
+    found: List[Path] = []
+    seen: set[str] = set()
+    for env_name in ("APPDATA", "LOCALAPPDATA"):
+        raw_root = os.environ.get(env_name)
+        if not raw_root:
+            continue
+        config_root = Path(raw_root) / "Tencent" / "xwechat"
+        try:
+            if config_root.is_symlink() or not config_root.is_dir():
+                continue
+            resolved_root = config_root.resolve(strict=True)
+            candidates: List[Path] = []
+            for pattern in ("kvcomm", "*/kvcomm", "radium/*/kvcomm", "radium/*/*/kvcomm"):
+                candidates.extend(config_root.glob(pattern))
+            for candidate in candidates:
+                try:
+                    if candidate.is_symlink() or not candidate.is_dir():
+                        continue
+                    resolved = candidate.resolve(strict=True)
+                    if not resolved.is_relative_to(resolved_root):
+                        continue
+                    key = os.path.normcase(str(resolved))
+                    if key not in seen:
+                        seen.add(key)
+                        found.append(resolved)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+    return found
+
+
 def _sanitize_uins(uins: Sequence[Any], max_items: int = 128) -> List[str]:
     cleaned: List[str] = []
     seen: set[str] = set()
@@ -359,6 +393,9 @@ def discover_kvcomm_uins(
                     search_roots.append(cand)
     for extra in (base / "kvcomm", base.parent / "all_users" / "kvcomm"):
         if not extra.is_symlink() and extra.is_dir() and extra not in search_roots:
+            search_roots.append(extra)
+    for extra in _discover_windows_config_kvcomm_dirs():
+        if extra not in search_roots:
             search_roots.append(extra)
 
     raw_uins: List[str] = []

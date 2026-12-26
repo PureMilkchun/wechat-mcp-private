@@ -24,6 +24,7 @@ from __future__ import annotations
 import contextlib
 import datetime
 import hashlib
+import io
 import json
 import logging
 import os
@@ -201,6 +202,65 @@ def _format_extension(fmt: str) -> str:
         "WXGF": ".wxgf",
     }
     return mapping.get(fmt.upper(), ".bin")
+
+
+def _decode_wxam_to_jpeg(data: bytes) -> bytes:
+    """Decode a decrypted WxAM/HEVC image to a standard JPEG using local ffmpeg."""
+    start = data.find(b"\x00\x00\x00\x01")
+    if start < 0:
+        raise MediaDecodeError("WXGF payload does not contain an HEVC frame")
+    ffmpeg = os.environ.get("WECHAT_FFMPEG_BIN") or shutil.which("ffmpeg")
+    if not ffmpeg or not Path(ffmpeg).is_file():
+        raise MediaDecodeError(
+            "WXGF image requires a local ffmpeg executable (WECHAT_FFMPEG_BIN or PATH)"
+        )
+    command = [
+        ffmpeg,
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-f",
+        "hevc",
+        "-i",
+        "pipe:0",
+        "-vf",
+        "thumbnail=24",
+        "-frames:v",
+        "1",
+        "-an",
+        "-threads",
+        "1",
+        "-f",
+        "image2pipe",
+        "-vcodec",
+        "mjpeg",
+        "-q:v",
+        "2",
+        "pipe:1",
+    ]
+    creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
+    try:
+        completed = subprocess.run(
+            command,
+            input=data[start:],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            timeout=30,
+            check=False,
+            creationflags=creationflags,
+        )
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise MediaDecodeError("Unable to run local ffmpeg for WXGF decoding") from exc
+    output = completed.stdout
+    if completed.returncode != 0 or not output:
+        raise MediaDecodeError("Local ffmpeg could not decode the WXGF image")
+    try:
+        fmt, _, _ = parse_image_format_and_dimensions(output)
+    except (MediaDecodeError, ValueError) as exc:
+        raise MediaDecodeError("WXGF decoder did not produce a recognized image") from exc
+    if fmt != "JPEG":
+        raise MediaDecodeError("WXGF decoder did not produce JPEG output")
+    return output
 
 
 class MediaManager:
@@ -1087,6 +1147,10 @@ class MediaManager:
             xor_key=xor_key,
         )
         fmt, width, height = parse_image_format_and_dimensions(decoded_bytes)
+        original_format = fmt
+        if fmt == "WXGF":
+            decoded_bytes = _decode_wxam_to_jpeg(decoded_bytes)
+            fmt, width, height = parse_image_format_and_dimensions(decoded_bytes)
         ext = _format_extension(fmt)
 
         stem = _safe_token(Path(chosen["file_name"]).stem or chosen["md5"] or "image", "image")
@@ -1107,6 +1171,7 @@ class MediaManager:
             "size": len(decoded_bytes),
             "sha256": hashlib.sha256(decoded_bytes).hexdigest(),
             "source_container": container,
+            "original_format": original_format,
             "resource_id": chosen["resource_id"],
         }
 
@@ -1189,6 +1254,62 @@ _INLINE_MIME_BY_FORMAT = {
 }
 
 
+def _prepare_inline_image_windows(
+    image_path: Path,
+    max_dimension: int,
+    max_bytes: int,
+) -> Tuple[bytes, str, int, int, bool]:
+    """Resize a decoded image for bounded inline MCP ImageContent on Windows."""
+    try:
+        from PIL import Image, ImageOps
+    except ImportError as exc:
+        raise MediaDecodeError(
+            "Decoded image exceeds inline MCP limits and Pillow is unavailable for Windows resizing"
+        ) from exc
+
+    attempts = [
+        (max_dimension, 82),
+        (min(max_dimension, 800), 60),
+        (min(max_dimension, 512), 45),
+        (min(max_dimension, 384), 35),
+    ]
+    try:
+        with Image.open(image_path) as source:
+            if getattr(source, "n_frames", 1) > 1:
+                source.seek(0)
+            frame = ImageOps.exif_transpose(source)
+            if frame.mode in ("RGBA", "LA") or "transparency" in frame.info:
+                rgba = frame.convert("RGBA")
+                background = Image.new("RGB", rgba.size, "white")
+                background.paste(rgba, mask=rgba.getchannel("A"))
+                rgb = background
+            else:
+                rgb = frame.convert("RGB")
+    except (OSError, ValueError) as exc:
+        raise MediaDecodeError("Unable to decode image for inline MCP resizing") from exc
+
+    try:
+        for target_dim, quality in attempts:
+            resized_image = rgb.copy()
+            resized_image.thumbnail((target_dim, target_dim), Image.Resampling.LANCZOS)
+            stream = io.BytesIO()
+            resized_image.save(
+                stream,
+                format="JPEG",
+                quality=quality,
+                optimize=True,
+                progressive=True,
+            )
+            payload = stream.getvalue()
+            if len(payload) <= max_bytes:
+                out_w, out_h = resized_image.size
+                return payload, "image/jpeg", out_w, out_h, True
+    finally:
+        rgb.close()
+
+    raise MediaDecodeError("Decoded image exceeds inline MCP byte cap even after resizing")
+
+
 def prepare_inline_image(
     image_path: Path | str,
     *,
@@ -1213,6 +1334,9 @@ def prepare_inline_image(
     )
     if not needs_resize and mime is not None:
         return raw, mime, width, height, False
+
+    if sys.platform == "win32":
+        return _prepare_inline_image_windows(p, eff_dim, eff_max_bytes)
 
     if sys.platform != "darwin":
         if mime is not None and len(raw) <= eff_max_bytes:
