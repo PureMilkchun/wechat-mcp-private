@@ -2,12 +2,11 @@
 
 当前发布为 **v0.7.0-local.1**，Python 包版本为 0.7.0+local.1。基于上游 v0.7.0，保存已经在本机使用的补丁，并通过版本标签和 uv.lock 固定源码与依赖。
 
-仓库属于 PureMilkchun，保持私有。保留上游 GPL-3.0-or-later 许可证和版权说明。上游原文见 [英文说明](docs/local/UPSTREAM_README.md) 和 [中文说明](docs/local/UPSTREAM_README_CN.md)。本次发布记录见 [CHANGELOG_LOCAL.md](CHANGELOG_LOCAL.md)。
+这是 PureMilkchun 维护的公开版本，方便在不同设备安装和分享。保留上游 GPL-3.0-or-later 许可证和版权说明。上游原文见 [英文说明](docs/local/UPSTREAM_README.md) 和 [中文说明](docs/local/UPSTREAM_README_CN.md)。本次发布记录见 [CHANGELOG_LOCAL.md](CHANGELOG_LOCAL.md)，公开前检查见 [检查记录](docs/local/PUBLICATION_REVIEW.md)。
 
-新设备需要 Git、GitHub CLI 和 uv，以及本机已登录的微信账号。使用 Python 3.11。先登录 GitHub，再从已验证标签安装。
+新设备需要 Git 和 uv，以及本机已登录的微信账号。使用 Python 3.11。从已验证标签安装，克隆公开仓库无需登录 GitHub。
 
-    gh auth login
-    gh repo clone PureMilkchun/wechat-mcp-private
+    git clone https://github.com/PureMilkchun/wechat-mcp-private.git
     cd wechat-mcp-private
     git switch --detach v0.7.0-local.1
     uv sync --locked --python 3.11 --no-editable --extra media
