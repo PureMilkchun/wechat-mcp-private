@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "popcornnn-wechat-mcp"
-version = "0.7.0"
+version = "0.7.0+local.1"
 description = "Unified macOS WeChat MCP server, database decryptor, and history service"
 readme = "README.md"
 license = { text = "GPL-3.0-or-later" }
@@ -41,7 +41,11 @@ dependencies = [
 
 [project.optional-dependencies]
 media = [
-    "pilk>=0.2.4",
+    "pilk==0.2.4",
+    "Pillow==12.3.0",
+]
+local-voice = [
+    "openai-whisper>=20240930",
 ]
 dev = [
     "pytest>=8.0.0",
@@ -52,12 +56,13 @@ dev = [
 
 [project.urls]
 Homepage = "https://github.com/Popcornnnnnnnn/wechat-mcp"
-Repository = "https://github.com/Popcornnnnnnnn/wechat-mcp"
-Issues = "https://github.com/Popcornnnnnnnn/wechat-mcp/issues"
+Repository = "https://github.com/PureMilkchun/wechat-mcp-private"
+Issues = "https://github.com/PureMilkchun/wechat-mcp-private/issues"
 
 [project.scripts]
 wechat-mcp = "wechat_mcp.cli:main"
 popcornnn-wechat-mcp = "wechat_mcp.cli:main"
+wechat-mcp-local-transcribe = "wechat_mcp.local_voice:main"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/wechat_mcp"]
@@ -73,6 +78,12 @@ include = [
     "/config.example.json",
     "/server.json",
     "/CHANGELOG.md",
+    "/CHANGELOG_LOCAL.md",
+    "/ROADMAP.md",
+    "/AGENTS.md",
+    "/scripts",
+    "/docs/local",
+    "/uv.lock",
     "/pyproject.toml",
 ]
 exclude = [

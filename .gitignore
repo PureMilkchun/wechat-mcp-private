@@ -89,3 +89,19 @@ export/
 exports/
 *.export.json
 
+# Each device keeps its own account, credentials, model and runtime outside Git.
+.local/
+runtime/
+cache/
+audio/
+decoded_images/
+models/
+*.wav
+*.silk
+*.opus
+*.dat
+*.wxgf
+*.pt
+*.safetensors
+uv-receipt.toml
+
